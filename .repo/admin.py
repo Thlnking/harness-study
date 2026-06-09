@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 BARE_DIR = ROOT / ".bare"
 META_FILE = ROOT / ".repo-layout.json"
 DEFAULT_LAYOUT = {
