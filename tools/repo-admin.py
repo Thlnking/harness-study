@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -15,6 +16,15 @@ DEFAULT_BRANCH = "main"
 MAIN_DIR = "main"
 LAYOUT_VERSION = 1
 REMOVE_BRANCH_FLAG = "--delete-branch"
+ROOT_GITIGNORE = """# Management shell: keep the root focused on repo controls and metadata.
+*
+!.bare/
+!.repo-layout.json
+!.gitignore
+!README.md
+!repo
+!tools/
+"""
 USAGE = """Usage:
   ./repo init
   ./repo checkout <branch>
@@ -65,6 +75,9 @@ BARE_DIR = ROOT / ".bare"
 META_FILE = ROOT / ".repo-layout.json"
 ROOT_TOOL = ROOT / "tools" / "repo-admin.py"
 TRACKED_TOOL = ROOT / MAIN_DIR / "tools" / "repo-admin.py"
+ROOT_WRAPPER = ROOT / "repo"
+TRACKED_WRAPPER = ROOT / MAIN_DIR / "repo"
+ROOT_README = ROOT / "README.md"
 
 
 def is_initialized() -> bool:
@@ -83,9 +96,83 @@ def relative_path(path: Path) -> str:
 
 def atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.tmp")
-    temp.write_text(content)
+    file_mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temp = Path(temp_name)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(content)
+    temp.chmod(file_mode)
     temp.replace(path)
+
+
+def copy_if_changed(source: Path, target: Path, *, force=False, mode: Optional[int] = None) -> None:
+    if not source.exists():
+        return
+    payload = source.read_bytes()
+    current = target.read_bytes() if target.exists() else None
+    if force or current != payload:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+    if mode is not None:
+        target.chmod(mode)
+
+
+def root_readme_content() -> str:
+    return f"""# {ROOT.name}
+
+This root directory is a management shell for a custom multi-workspace Git layout.
+
+## Repository Constraints
+
+- The root directory keeps Git metadata and management entrypoints only. Product code is checked out into branch-specific subdirectories instead of living at the root.
+- The repository source of truth lives in `.bare/`.
+- Each managed branch maps to a deterministic checkout directory under the root.
+- `main` is always checked out to `main/`.
+- A branch like `feature/project_01` is always mapped to `feature_project_01/`.
+- If a branch does not exist yet, `./repo checkout <branch>` creates it from `main` automatically.
+- This is a custom management model built around one bare repository and multiple checkout directories inside the current root.
+
+## Management Interface
+
+Use `./repo` as the single entrypoint. You do not need to set `GIT_DIR` or `GIT_WORK_TREE` manually.
+
+```bash
+./repo init
+./repo checkout <branch>
+./repo status [branch|dir]
+./repo list
+./repo remove [--delete-branch] <branch|dir>
+./repo path <branch>
+```
+
+## `./repo init` Semantics
+
+1. Verifies the current repository is clean and stops if there are uncommitted changes.
+2. Creates `.bare/` in the root.
+3. Moves the original `.git` metadata into `.bare/`.
+4. Converts the root directory into a management shell.
+5. Creates `main/` and checks out the `main` branch there.
+6. Generates the management script, root documentation, and ignore rules.
+7. Writes `.repo-layout.json` as the branch-to-directory manifest.
+
+## Layout Manifest
+
+`.repo-layout.json` stores:
+
+- `branch`
+- `dir`
+- `created_at`
+- `base_branch`
+"""
+
+
+def sync_management_shell_files(force=False):
+    copy_if_changed(TRACKED_WRAPPER, ROOT_WRAPPER, force=force, mode=0o755)
+    copy_if_changed(TRACKED_TOOL, ROOT_TOOL, force=force, mode=0o755)
+    atomic_write(ROOT_README, root_readme_content())
+    atomic_write(ROOT / ".gitignore", ROOT_GITIGNORE)
+    ROOT_README.chmod(0o644)
+    (ROOT / ".gitignore").chmod(0o644)
 
 
 def parse_worktrees():
@@ -213,6 +300,7 @@ def validate_layout(layout: dict) -> None:
 def ensure_initialized() -> dict:
     if not is_initialized():
         die("Repository is not initialized. Run `./repo init` first.")
+    sync_management_shell_files()
     return load_layout(write_back=True)
 
 
@@ -236,7 +324,7 @@ def is_management_shell_path(path: Path) -> bool:
     relative = path.relative_to(ROOT)
     if not relative.parts:
         return False
-    return relative.parts[0] in {"repo", "tools", ".repo-layout.json", ".gitignore"}
+    return relative.parts[0] in {"repo", "tools", ".repo-layout.json"}
 
 
 def cleanup_old_root_paths(paths):
@@ -298,17 +386,6 @@ def create_initial_layout() -> dict:
     }
 
 
-def sync_root_tool_from_main(force=False):
-    if not TRACKED_TOOL.exists():
-        return
-    ROOT_TOOL.parent.mkdir(parents=True, exist_ok=True)
-    tracked_bytes = TRACKED_TOOL.read_bytes()
-    current_bytes = ROOT_TOOL.read_bytes() if ROOT_TOOL.exists() else None
-    if force or current_bytes != tracked_bytes:
-        ROOT_TOOL.write_bytes(tracked_bytes)
-        ROOT_TOOL.chmod(0o755)
-
-
 def init_repo():
     if is_initialized():
         die("Repository is already initialized.")
@@ -335,13 +412,13 @@ def init_repo():
 
     try:
         cleanup_old_root_paths(paths)
-        sync_root_tool_from_main(force=True)
+        sync_management_shell_files(force=True)
         save_layout(create_initial_layout())
     except Exception as exc:
         die(f"Init stopped after partial migration: {exc}")
 
     print(f"Initialized bare root at {BARE_DIR}")
-    print(f"Main worktree is available at {main_dir}")
+    print(f"Main checkout directory is available at {main_dir}")
 
 
 def find_entry_by_branch(layout: dict, branch: str):
@@ -378,75 +455,121 @@ def worktree_path(entry: dict) -> Path:
 def ensure_registered_worktree(entry: dict):
     path = worktree_path(entry)
     if not path.exists():
-        die(f"Managed directory is missing: {path}")
+        die(f"Managed checkout directory is missing: {path}")
     worktrees = current_worktree_map()
     current = worktrees.get(entry["branch"])
     if not current:
-        die(f"Manifest entry exists for `{entry['branch']}`, but no Git worktree is registered.")
+        die(f"Manifest entry exists for `{entry['branch']}`, but no checkout is registered.")
     if current["path"] != path:
         die(
-            "Manifest and Git worktree disagree for "
+            "Manifest and Git checkout disagree for "
             f"`{entry['branch']}`: manifest={path} git={current['path']}"
         )
     return path
 
 
-def dir_name_taken(layout: dict, dir_name: str) -> bool:
-    return find_entry_by_dir(layout, dir_name) is not None or (ROOT / dir_name).exists()
+def branch_dir_name(branch: str) -> str:
+    if branch == DEFAULT_BRANCH:
+        return MAIN_DIR
+    slug = branch.replace("/", "_")
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", slug)
+    slug = re.sub(r"_+", "_", slug).strip("._-")
+    if not slug:
+        die(f"Cannot derive a directory name from branch `{branch}`.")
+    return slug
 
 
-def sanitize_branch_name(branch: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip(".-")
-    return slug or "branch"
+def ensure_dir_mapping_available(layout: dict, branch: str, dir_name: str) -> None:
+    existing = find_entry_by_dir(layout, dir_name)
+    if existing and existing["branch"] != branch:
+        die(
+            f"Directory mapping collision: `{branch}` and `{existing['branch']}` "
+            f"both resolve to `{dir_name}`."
+        )
 
 
-def next_dir_name(branch: str, layout: dict) -> str:
-    base = sanitize_branch_name(branch)
-    candidate = base
-    suffix = 2
-    while dir_name_taken(layout, candidate):
-        candidate = f"{base}-{suffix}"
-        suffix += 1
-    return candidate
+def register_entry(layout: dict, branch: str, *, base_branch: Optional[str], created_at: Optional[str] = None):
+    dir_name = branch_dir_name(branch)
+    ensure_dir_mapping_available(layout, branch, dir_name)
+    entry = find_entry_by_branch(layout, branch)
+    if entry:
+        entry["dir"] = dir_name
+        entry["base_branch"] = base_branch
+        entry["created_at"] = entry.get("created_at") or created_at or utc_now()
+        return entry
+
+    entry = {
+        "branch": branch,
+        "dir": dir_name,
+        "created_at": created_at or utc_now(),
+        "base_branch": base_branch,
+    }
+    layout["entries"].append(entry)
+    return entry
+
+
+def ensure_expected_mapping(entry: dict) -> None:
+    expected = branch_dir_name(entry["branch"])
+    if entry["dir"] != expected:
+        die(
+            f"Manifest entry for `{entry['branch']}` points to `{entry['dir']}`, "
+            f"but the required directory is `{expected}`."
+        )
+
+
+def add_checkout_for_entry(entry: dict, *, create_branch=False) -> Path:
+    target_dir = ROOT / entry["dir"]
+    if target_dir.exists():
+        die(f"Target checkout directory already exists: {target_dir}")
+    if create_branch:
+        base_branch = entry["base_branch"] or DEFAULT_BRANCH
+        run_git(["worktree", "add", "-b", entry["branch"], relative_path(target_dir), base_branch])
+    else:
+        run_git(["worktree", "add", relative_path(target_dir), entry["branch"]])
+    return target_dir.resolve()
 
 
 def checkout_branch(branch: str):
     layout = ensure_initialized()
     entry = find_entry_by_branch(layout, branch)
     if entry:
-        print(ensure_registered_worktree(entry))
+        ensure_expected_mapping(entry)
+        path = worktree_path(entry)
+        current = current_worktree_map().get(branch)
+        if current:
+            if current["path"] != path:
+                die(
+                    f"Checkout for `{branch}` is registered at `{current['path']}`, "
+                    f"but manifest expects `{path}`."
+                )
+            print(path)
+            return
+        recreated = add_checkout_for_entry(entry, create_branch=not local_branch_exists(branch))
+        print(recreated)
         return
-    if local_branch_exists(branch):
-        die(f"Branch `{branch}` exists in Git but is not registered in {META_FILE}.")
 
-    dir_name = next_dir_name(branch, layout)
-    target_dir = ROOT / dir_name
     base_branch = layout["default_branch"]
-    run_git(["worktree", "add", "-b", branch, relative_path(target_dir), base_branch])
-
-    new_entry = {
-        "branch": branch,
-        "dir": dir_name,
-        "created_at": utc_now(),
-        "base_branch": base_branch,
-    }
-    layout["entries"].append(new_entry)
+    entry = register_entry(layout, branch, base_branch=None if branch == base_branch else base_branch)
+    create_branch = not local_branch_exists(branch)
+    created_new_entry = True
     try:
+        path = add_checkout_for_entry(entry, create_branch=create_branch)
         save_layout(layout)
     except Exception:
-        run_git(["worktree", "remove", str(target_dir)], check=False)
+        if worktree_path(entry).exists():
+            run_git(["worktree", "remove", str(worktree_path(entry))], check=False)
+        if created_new_entry:
+            layout["entries"] = [item for item in layout["entries"] if item["branch"] != branch]
         raise
-    print(target_dir.resolve())
+    print(path)
 
 
 def list_worktrees():
     layout = ensure_initialized()
     for entry in sorted(layout["entries"], key=lambda item: (item["branch"] != layout["default_branch"], item["branch"])):
         path = worktree_path(entry)
-        marker = ""
-        if not path.exists():
-            marker = "\tmissing"
-        print(f"{entry['branch']}\t{entry['dir']}{marker}")
+        marker = "active" if path.exists() else "missing"
+        print(f"{entry['branch']}\t{entry['dir']}\t{marker}")
 
 
 def status_target(token: Optional[str]):
@@ -469,22 +592,24 @@ def remove_target(token: str, *, delete_branch: bool):
     layout = ensure_initialized()
     entry = resolve_entry(layout, token)
     if entry["branch"] == layout["default_branch"]:
-        die("Refusing to remove the main worktree.")
+        die("Refusing to remove the main checkout directory.")
     path = ensure_registered_worktree(entry)
     run_git(["worktree", "remove", str(path)])
 
     if delete_branch:
         run_git(["branch", "-D", entry["branch"]])
-
-    layout["entries"] = [item for item in layout["entries"] if item["branch"] != entry["branch"]]
+        layout["entries"] = [item for item in layout["entries"] if item["branch"] != entry["branch"]]
     try:
         save_layout(layout)
     except Exception as exc:
         die(
-            "Worktree removed but manifest update failed. "
+            "Checkout directory removed but manifest update failed. "
             f"Please repair {META_FILE} manually: {exc}"
         )
-    print(f"Removed worktree {path}")
+    if delete_branch:
+        print(f"Removed checkout directory and deleted branch: {path}")
+    else:
+        print(f"Removed checkout directory: {path}")
 
 
 def usage():
