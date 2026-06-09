@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>本地知识库</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Knowledge Base</p>
+            <h1>文档列表</h1>
+          </div>
+          <span id="doc-count" class="pill">0 篇文档</span>
+        </div>
+
+        <div class="data-dir-card">
+          <p class="card-label">本地数据目录</p>
+          <p id="data-dir" class="data-dir-text">加载中...</p>
+        </div>
+
+        <form id="document-form" class="document-form">
+          <label>
+            <span>标题</span>
+            <input id="document-title" type="text" placeholder="例如：产品 FAQ" required />
+          </label>
+          <label>
+            <span>内容</span>
+            <textarea
+              id="document-content"
+              rows="6"
+              placeholder="把需要进入知识库的内容贴到这里"
+              required
+            ></textarea>
+          </label>
+          <button type="submit">新增文档</button>
+        </form>
+
+        <div id="document-list" class="document-list"></div>
+      </aside>
+
+      <main class="qa-panel">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Ask Anything</p>
+            <h2>问答面板</h2>
+          </div>
+          <span id="selected-doc" class="pill pill-muted">当前范围：全部文档</span>
+        </div>
+
+        <form id="question-form" class="question-form">
+          <textarea
+            id="question-input"
+            rows="4"
+            placeholder="输入问题，例如：这个应用的数据保存在哪里？"
+            required
+          ></textarea>
+          <button type="submit">开始提问</button>
+        </form>
+
+        <section class="answer-card">
+          <div class="answer-header">
+            <h3>回答</h3>
+            <div id="answer-references" class="references"></div>
+          </div>
+          <pre id="answer-output" class="answer-output">等待提问...</pre>
+        </section>
+
+        <section class="history-card">
+          <div class="answer-header">
+            <h3>问答历史</h3>
+          </div>
+          <div id="history-list" class="history-list"></div>
+        </section>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

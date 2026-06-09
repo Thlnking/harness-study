@@ -1,0 +1,12 @@
+{
+  "name": "local-knowledge-base",
+  "version": "1.0.0",
+  "description": "Electron knowledge base app with local document storage and Q&A panel.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^31.0.2"
+  }
+}

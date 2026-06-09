@@ -1,47 +1,31 @@
-# harness-study
+# 本地知识库 Electron 应用
 
-This repository uses a custom multi-workspace Git layout built around a single bare repository kept inside the project root.
+这是一个本地运行的 Electron 知识库应用，界面分为左右两个区域：
 
-## Repository Constraints
+- 左侧是文档列表和新增文档表单
+- 右侧是问答面板和问答历史
 
-- The root directory is a management shell. It keeps Git metadata and management entrypoints only, not product code.
-- The Git source of truth lives in `.bare/`.
-- Every managed branch maps to its own checkout directory directly under the root.
-- `main` is always checked out to `main/`.
-- A branch like `feature/project_01` is always mapped to `feature_project_01/`.
-- If a branch does not exist yet, `./repo checkout <branch>` creates it from `main` automatically.
-- This model is intentionally managed through one bare repository plus branch-specific checkout directories inside the current repository root.
+应用启动时会自动创建并使用本地数据目录，保存文档与问答历史。
 
-## Management Interface
-
-Use `./repo` as the single entrypoint. No manual `GIT_DIR` or `GIT_WORK_TREE` setup is required.
+## 安装与启动
 
 ```bash
-./repo init
-./repo checkout <branch>
-./repo status [branch|dir]
-./repo list
-./repo remove [--delete-branch] <branch|dir>
-./repo path <branch>
+npm install
+npm start
 ```
 
-## `./repo init` Semantics
+## 本地数据目录
 
-`./repo init` performs a one-time migration:
+应用会在 Electron 的 `userData` 目录下创建 `knowledge-base-data/`，其中包含：
 
-1. Verifies the current repository is clean and fails if uncommitted changes exist.
-2. Creates `.bare/` in the repository root.
-3. Moves the original `.git` metadata into `.bare/`.
-4. Converts the root directory into a management shell.
-5. Creates `main/` and checks out `main` there.
-6. Generates the management script and required shell-side documentation/ignore rules.
-7. Writes `.repo-layout.json` as the branch-to-directory manifest.
+- `documents.json`：知识库文档
+- `qa-history.json`：问答历史
 
-## Layout Manifest
+启动后，界面左上角会显示当前实际使用的数据目录路径。
 
-`.repo-layout.json` records:
+## 当前功能
 
-- `branch`
-- `dir`
-- `created_at`
-- `base_branch`
+- 新增本地知识库文档
+- 左侧选择单篇文档，或取消选择后对全部文档提问
+- 基于本地文档做简单相关性检索并生成回答
+- 自动持久化问答历史
