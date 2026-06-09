@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parent / ".repo" / "admin.py"
+SCRIPT = Path(__file__).resolve().parent / "tools" / "repo-admin.py"
 if not SCRIPT.exists():
     print(f"Missing repo admin script: {SCRIPT}", file=sys.stderr)
     raise SystemExit(1)
